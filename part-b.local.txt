@@ -1,0 +1,47 @@
+STAGE 3b — config audit, flow fields, BattleRunner skeleton, LayoutValidator. Pure C#, no Unity. Part A rules apply.
+
+State: Stage 3a complete (HEAD a0e748a on main). Do not touch Unity, do not create Packages/ or ProjectSettings/.
+
+## Step 0 — Rulings (commit: "T1.3: stage 3b rulings")
+Add to docs/design-lock.md, mark [assumption], and close the matching Open questions:
+- R-E1: `test` runs all sub-tests (5 now, more added here).
+- R-E2: Troop bonus: L1 = base stats. Level L = base * (100 + 8*(L-1)) / 100, integer milli math, computed from base (not compounded).
+- R-E3: In Unity, Newtonsoft comes from the package com.unity.nuget.newtonsoft-json 3.2.1 (added later).
+- R-E4: Every building, including the Kingdom Hall, occupies exactly one tile.
+- R-E5: A building is "attackable" in a tide if some land tile reachable from a surviving landing beach of that tide is within squared distance 16 of it (25 if that tile is HighGround).
+- R-E6: A valid layout has exactly 1 Kingdom Hall, exactly 1 Storehouse, at least 1 Gold Harbor, plus the Part A limits, no overlaps, legal tile types, and no level above the KH level.
+- R-E7: New map fixtures are defined as a base fill plus explicit coordinate lists, not hand-drawn ASCII.
+- R-E8: StateHash is 64-bit FNV-1a. Golden hash values are recorded from code output and labelled "recorded", never called hand-derived.
+
+## Step 1 — Full locked-value audit
+- Write docs/config-audit.md by hand from Part A sections 7 and 8 (NOT by copying the JSON): every locked value (all HP, DPS, range, splash, production, capacity, protected %, KH upgrade costs and times, start stock, cap, all troop stats, army capacity). Commit: "T1.3: hand-written locked value list".
+- Add a `config-audit` check comparing every one of those values with the loaded SimConfig. One line per value.
+- Also check that Tideswimmer's unlock at Kingdom Hall level 2 is present in data and DTO.
+- Any mismatch: STOP and report. Do not edit the hand list to match the JSON.
+- Change the KH buildCost source tag from "locked" to "assumption".
+
+## Step 2 — Expectations first (commit: "T1.3: hand-derived path, tick and layout expectations")
+Write docs/pathfinding-rules.md with hand-derived results for:
+- Flow fields: at least 4 small cases (cost per tile and next direction for listed coordinates): Channel wade cost at Low, blocked at High, ramp vs no ramp, a building blocking the path and the path after it is destroyed.
+- Tie cases: equal-cost directions resolve N, E, S, W; equal-cost targets resolve by lowest building ID.
+- Tick skeleton: tide at ticks 0, 1799, 1800, 3599 for Flood and Ebb; warning flag at 1499, 1500, 1799, 1800.
+- Layout: 1 valid layout and at least 8 invalid ones (no KH, two KH, no Storehouse, no Gold Harbor, KH unreachable at Low only, KH unreachable at High only, illegal tile, level above KH, over the limit, unattackable building), each with its exact verdict string.
+
+## Step 3 — Code (one commit per item)
+1. "T1.3: flow fields and PathMap" — fields keyed by tide + movement class (land, amphibious) + attack range and target preference (any, defences). Include a to-dry field for caught units. Cost-weighted, integer, tie order N,E,S,W. Skip unreachable targets. Recompute when a building is destroyed and at the tide turn. Reuse TideRules and LandingRules; do not duplicate walkability logic.
+2. "T1.4: BattleRunner tick skeleton and StateHash" — 3600 ticks, fixed phase order (tide switch, commands, defence damage, unit damage, movement, remove dead, outcome), empty phases allowed, tide turn exactly once at 1800, warning 1500-1799, Step() after 3600 is a no-op. No Dictionary/HashSet iteration in tick code.
+3. "T1.5: LayoutValidator" — uses LandingRules as the single source of truth for beaches.
+
+## Step 4 — Commands and checks
+- New commands: config-audit, path-tests, tick-tests, layout-tests. Add all to `test`.
+- Run each new command twice, SHA256 both, identical=True/False.
+- One negative test per new command: change one expected value, show the failure, restore.
+- `dotnet build tools/SimHarness`: 0 warnings, 0 errors.
+- Default tide SHA256 still 472f0ec268ff4f8435c197e544f447296bb3d0f47734c3fb26049df747edde5c. Landing output hash still matches Stage 1.
+- Banned-token grep over Assets/Sim, Assets/KotRSData, tools/SimHarness/*.cs; explain every match.
+
+## Rules
+Commit expectations before code. If code disagrees with an expectation, STOP and report. Do not implement units, combat, deployment, replay, or Unity work.
+
+## Report
+Commit hashes in order, full `test` output, audit result, SHA256 results, negative tests, grep matches, files changed, anything not verified, unclear rules. Then stop.

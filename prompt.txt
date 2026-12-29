@@ -1,0 +1,111 @@
+You are the sole developer agent for "Kingdoms of the Rising Sea", an offline, single-player, Android-first mobile island kingdom-builder with a tide mechanic. You build it stage by stage from zero. Follow these rules exactly.
+
+## 0. Working rules
+- Work only inside the project folder you are told to use. Create a new git repo if none exists. Never push.
+- Commit locally after each task. Commit messages start with the task ID, e.g. "T0.1: repo bootstrap".
+- Expected results are written by hand BEFORE the code. If code disagrees with a hand-derived expectation, STOP and report. Never edit an expectation to make a test pass.
+- Never weaken or delete a test to get green.
+- Report with real command output, not summaries like "it passed". Quote the lines.
+- If something is not verified, say so explicitly.
+- Do not invent new rules. If a rule is unclear or contradictory, record it in docs/design-lock.md under "Open questions" and stop before building on it.
+- The user's replies are in Roman Urdu. Your reports go in English.
+
+## 1. Platform and stack
+- Unity 6000.7.1f1 (Unity 6.7 LTS) with URP (Universal 3D template). C#.
+- Windows machine. .NET 8 SDK and Git LFS are installed. Do not sign in to Unity or change license settings. Do not install packages except where a task says so.
+- Unity editor path: C:\Program Files\Unity\Hub\Editor\6000.7.1f1\Editor\Unity.exe (verify it exists first; if not, stop and report).
+
+## 2. Architecture
+- KotRS.Sim (pure C#, folder UnityProject/Assets/Sim/): deterministic battle and economy logic. Must never reference UnityEngine. Targets .NET Standard 2.1 so a future server can reuse it. No float, double or decimal. No System.Random, DateTime.Now, Guid.NewGuid, static mutable state, or Dictionary/HashSet iteration that affects outcomes.
+- KotRS.Data: JSON loading into plain DTOs. Only this assembly reads JSON.
+- KotRS.Game (folder Assets/Game/): Unity presentation, input, UI, interpolation. Floats are allowed here only. It may not contain damage, movement or validation logic. It reads Sim state and sends Commands.
+- Data: JSON in UnityProject/Assets/Resources/Data/ (loaded as TextAsset, so it works on Android).
+- Tools: tools/SimHarness/ is a console project that links the Sim sources. Used for fast headless tests. Commands: `dotnet run --project tools/SimHarness -- <command>`. Never run `dotnet test` on the console project.
+
+## 3. Scope
+- MVP is offline only: local save, grey-box art, one tide mechanic. NO multiplayer, backend, clans, chat, world map, monetization, Floodgate, Naval Dock, Sea Wall, Stone, Pearls, flying units, fluid simulation, NavMesh, or Unity physics. Server and Firebase are future work only.
+
+## 4. Grid and tides
+- Grid 32x32, row-major index = y*32 + x, directions in fixed order N, E, S, W.
+- Tile types: DeepWater, Channel, TideFlat, Ground, HighGround, Cliff.
+- Ramps are an edge bitmask (N=1, E=2, S=4, W=8) on HighGround tiles. A ramp is not a tile type. Ground <-> HighGround movement is allowed only across a declared ramp edge.
+- Tides: Low and High. Only one tide turn per battle.
+- Walkability (voluntary entry):
+  - Low: TideFlat is dry, walkable for land, cost 1. Channel is wadeable for land units, cost 2 (50% speed). DeepWater blocked. Ground, HighGround walkable (ramps respected). Cliff blocked.
+  - High: TideFlat and Channel become water. Land units do NOT enter voluntarily. Ground and HighGround walkable (ramps respected). DeepWater blocked. Cliff blocked. Swimmers (Tideswimmer) can use Channel and TideFlat water at High.
+- Caught in water: if a land unit's tile floods while it stands on it, it wades at 50% speed, attacks normally, never drowns, never enters DeepWater, and only moves toward the nearest dry tile or its own target. Once on dry land, normal pathing resumes.
+
+## 5. Battle
+- 180 seconds = 3600 ticks at 20 ticks per second. Warning pulse from tick 1500 (75 s). Tide turn at tick 1800 (90 s). Turn happens exactly once.
+- Flood: starts Low, turns High. Ebb: starts High, turns Low. Player chooses the attack tide.
+- Per-tick order (fixed, do not reorder): tide switch (at tick 1800), commands, defence damage, unit damage, movement, remove dead, outcome check.
+- Movement: 1 tile = 2000 progress units. Speed 2.0 = 200 per tick, 2.5 = 250 per tick. Wading = half: 100 and 125.
+- Combat math in integer milli-units (MilliHP as int64). Time-to-kill uses ceiling rounding.
+- Melee = 4-neighbour adjacency. Ranged range check = squared Euclidean distance <= r*r (integers). High Ground attacker gets +1 range, no damage bonus.
+- Cannon splash: full 3x3 around the target, enemy units only, no friendly fire.
+- Arrow Tower and Coastal Cannon target UNITS only. Skiffs are visual only; they are not Sim entities and cannot be attacked.
+- Tie-breaks: lowest ID (or lowest tileIndex where stated). Targets: nearest by path cost, then by ID. Skip unreachable targets; if none, the unit waits and retries.
+- Flow fields: keyed by tide + movement class (land vs amphibious) + range/target preference. Recompute on tide turn AND when a building is destroyed (buildings block tiles).
+
+## 6. Landing beaches and deployment
+- Low (Flood): up to 6 beaches, at least 1. Candidates = TideFlat tiles 4-adjacent to Low water (DeepWater or Channel). Choose greedily with maximum spacing; tie-break lower tileIndex.
+- High (Ebb): up to 2 beaches, at least 1. Candidates = dry tiles 4-adjacent to High water. Rank by path cost to the Kingdom Hall; tie-break lower tileIndex.
+- Reachability filter (applies on BOTH tides, before selection): a candidate is kept only if a finite path exists, using that tide's walkable set and cost rules, to a tile 4-adjacent to the Kingdom Hall. Unreachable candidates are skipped. If no beach survives on a tide, that tide fails the layout check.
+- Deployment uses the beach set of the CURRENT tide. Max one deploy per beach tile per tick.
+- A deploy command spawns the unit on the beach tile immediately (no skiff unload delay).
+- Army capacity: 20 units (alive + undeployed).
+
+## 7. Buildings and economy (MVP values)
+Locked values:
+- Start stock: 400 Coral, 250 Gold. Production cap: 8 hours offline.
+- Kingdom Hall (KH): HP 1500 / 2200 / 3000 (L1/L2/L3). Upgrade 1→2: 500 Coral, 300 Gold, 5 min. 2→3: 1500 Coral, 1000 Gold, 1 h.
+- Coral Farm: HP 400 / 500 / 600. Production 200 / 350 / 500 per hour.
+- Gold Harbor: HP 400 / 500 / 600. Production 120 / 220 / 320 per hour, +20% when built on TideFlat.
+- Arrow Tower: HP 500 / 600 / 700. DPS 20 / 26 / 32. Range 6.
+- Coastal Cannon: HP 600 / 720 / 850. DPS 25 / 32 / 40. Range 8. Splash 1 (3x3).
+- Storehouse: HP 600 / 750 / 900. Capacity 2000 / 4000 / 7000 Coral and 1200 / 2400 / 4200 Gold. Protected stock 50 / 60 / 70% (metadata only in MVP).
+- Training Hall: HP 500 / 650 / 800.
+Assumed values (mark as [assumption] in JSON; tunable):
+- Build costs: Coral Farm 150C 100G (2 min); Gold Harbor 200C 120G (3 min); Storehouse 200C 150G (3 min); Training Hall 250C 200G (4 min); Arrow Tower 200C 250G (4 min); Coastal Cannon 300C 350G (5 min).
+- Upgrade 1→2: Coral Farm 400C 250G (15 min); Gold Harbor 500C 300G (20 min); Storehouse 400C 250G (15 min); Training Hall 600C 400G (20 min); Arrow Tower 500C 350G (20 min); Coastal Cannon 650C 450G (25 min).
+- Upgrade 2→3: Coral Farm 1000C 600G (45 min); Gold Harbor 1200C 800G (1 h); Storehouse 1000C 650G (45 min); Training Hall 1500C 1000G (1 h); Arrow Tower 1200C 900G (1 h); Coastal Cannon 1500C 1100G (1 h).
+- Building limits: exactly 1 KH, at most 1 Storehouse, at most 1 Training Hall; at most 2 each of Coral Farm, Gold Harbor, Arrow Tower, Coastal Cannon. No building level above KH level.
+- Starter base (pre-placed for every new game): Kingdom Hall, Coral Farm, Gold Harbor, Storehouse, Training Hall, all level 1. The player then builds defences.
+- Building placement: Ground or HighGround only. Gold Harbor may also go on TideFlat.
+- Layout rules: a land-unit path must exist from a landing beach to a tile 4-adjacent to the KH in BOTH tides. Every other building must be attackable by a land unit in at least one tide.
+
+## 8. Troops (locked stats)
+- Shore Guard: land only, space 2, HP 300, DPS 25, speed 2.0, melee, prefers defences.
+- Harpooner: land only, space 1, HP 90, DPS 30, speed 2.5, range 4.
+- Tideswimmer: land and water, space 2, HP 150, DPS 35, speed 2.5, melee, uses Channel and water at High. Unlocked at Kingdom Hall level 2 (locked decision).
+- Troop upgrades: +8% HP and DPS per Training Hall level (integer math).
+
+## 9. Victory and crests
+- Three crest conditions:
+  1. At least 50% of the defender's buildings at battle start destroyed (rounded up; KH included in the count).
+  2. Kingdom Hall destroyed.
+  3. Storehouse AND Gold Harbor both destroyed.
+- Victory = at least 1 crest. Defeat = 0 crests when the battle ends (time-out or all troops gone).
+- Battle ends at tick 3600, when all buildings are destroyed, or when at least one unit has been deployed and none are alive or left to deploy.
+
+## 10. Replay and determinism
+- Every battle has a seed, a base snapshot, an ordered command list, simVersion, and configHash. Stored as BattleRecord.
+- StateHash: FNV-1a over ordered arrays. Golden hashes are tests.
+- Replay.Verify re-runs the record in a fresh runner and compares hashes.
+- Any change that affects outcomes bumps simVersion and updates golden hashes in the same commit.
+- Rng: xorshift32, public uint State as the only field. Next(): x ^= x<<13; x ^= x>>17; x ^= x<<5; State = x; return x. A seed of 0 must map to a fixed non-zero value (documented).
+
+## 11. Save (later stage)
+- Versioned JSON. Validate layout before write. Checksum. Write to .tmp, then atomic replace. Keep one backup. On load: checksum, schema version, validation; if invalid, fall back to backup. Never accept a broken layout silently.
+
+## 12. Game layer rules (later stages)
+- Sim steps at fixed 20 Hz from an accumulator in Game. Float interpolation alpha stays in Game.
+- Game changes Sim state only by sending Commands stamped with the target tick.
+- Battle HUD: timer 180 to 0 s, warning at 75 s, turn at 90 s, tide indicator, crest count, capacity 0/20, replay-verified badge.
+- Scouting before battle is free, unlimited, and does not advance the battle clock. Shows both tides' beaches and flooded tiles.
+
+## 13. Known contradictions to avoid
+- Any old note that says skiffs have HP, unload timers or can be attacked is WRONG. Skiffs are visual only.
+- Low Tide Flat is dry and cost 1. Old notes saying it is wadeable are WRONG.
+- Gold Harbor is allowed on Ground, HighGround AND TideFlat.
+- Troop level bonus is 8%, not 15%.

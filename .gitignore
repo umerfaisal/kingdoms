@@ -1,0 +1,23 @@
+# Local brief copy — never commit
+prompt.txt
+part-b.local.txt
+
+# .NET build outputs
+bin/
+obj/
+out/
+[Dd]ebug/
+[Rr]elease/
+*.user
+*.suo
+.vs/
+
+# Unity generated folders (Stage 2+)
+UnityProject/Library/
+UnityProject/Temp/
+UnityProject/Obj/
+UnityProject/Logs/
+UnityProject/UserSettings/
+UnityProject/MemoryCaptures/
+UnityProject/Build/
+UnityProject/Builds/
